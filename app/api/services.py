@@ -1,5 +1,3 @@
-# app/api/services.py
-
 import json
 from collections.abc import AsyncGenerator
 from uuid import uuid4
@@ -8,6 +6,7 @@ from langchain_core.messages import HumanMessage
 
 from app.api.schemas import AgentRequest, AgentResponse
 from app.graph.workflow import workflow_app
+from app.telemetry.tracer import tracer
 from app.utils.context import Context
 
 
@@ -58,21 +57,35 @@ def _content_to_text(content) -> str:
 async def run_agent_once(request: AgentRequest) -> AgentResponse:
     """
     Non-streaming endpoint.
-    Returns the full final answer.
+    Returns the full final answer, wrapped in an http.request trace.
     """
     thread_id, config, context, inputs = _prepare_agent_inputs(request)
 
-    result = await workflow_app.ainvoke(
-        inputs,
-        config=config,
-        context=context,
-    )
+    # Top-level span mirrors the reference snippet's http.request span.
+    # Child spans (router, retrieval, llm.call) are created inside the
+    # workflow nodes and automatically nest under this one.
+    with tracer.start_as_current_span("http.request") as http_span:
+        http_span.set_attribute("http.method", "POST")
+        http_span.set_attribute("http.route", "/agent")
+        http_span.set_attribute("agent.thread_id", thread_id)
+        http_span.set_attribute("agent.user_id", request.user_id or "anonymous")
 
-    final_message = result["messages"][-1]
+        result = await workflow_app.ainvoke(
+            inputs,
+            config=config,
+            context=context,
+        )
+
+        final_message = result["messages"][-1]
+        response_text = _content_to_text(final_message.content)
+
+        # Record the final response length so you can spot unexpectedly short
+        # or truncated answers without storing raw content.
+        http_span.set_attribute("agent.response_length", len(response_text))
 
     return AgentResponse(
         thread_id=thread_id,
-        response=_content_to_text(final_message.content),
+        response=response_text,
     )
 
 
@@ -80,36 +93,92 @@ async def stream_agent_tokens(request: AgentRequest) -> AsyncGenerator[str]:
     """
     Streaming endpoint.
     Streams tokens back as newline-delimited JSON.
+
+    An http.request span wraps the entire stream. When the main agent LLM
+    finishes, the on_chat_model_end event carries token-usage metadata which
+    we record on a nested llm.usage span, mirroring the reference snippet's
+    llm.call span attributes.
     """
     thread_id, config, context, inputs = _prepare_agent_inputs(request)
 
-    async for event in workflow_app.astream_events(
-        inputs,
-        config=config,
-        context=context,
-        version="v2",
-    ):
-        kind = event["event"]
+    with tracer.start_as_current_span("http.request") as http_span:
+        http_span.set_attribute("http.method", "POST")
+        http_span.set_attribute("http.route", "/agent/stream")
+        http_span.set_attribute("agent.thread_id", thread_id)
+        http_span.set_attribute("agent.user_id", request.user_id or "anonymous")
 
-        if kind == "on_chat_model_stream":
-            node_name = event.get("metadata", {}).get("langgraph_node", "")
-            # DEBUG — log node names so we can confirm the filter is correct
-            # print(f"[stream] on_chat_model_stream node={node_name!r} name={event.get('name')!r}")
+        token_count = 0
 
-            # Skip tokens from the router — those are structured JSON,
-            # not user-facing text.
-            if node_name == "router":
-                continue
+        async for event in workflow_app.astream_events(
+            inputs,
+            config=config,
+            context=context,
+            version="v2",
+        ):
+            kind = event["event"]
 
-            content = event["data"]["chunk"].content
+            if kind == "on_chat_model_stream":
+                node_name = event.get("metadata", {}).get("langgraph_node", "")
 
-            if content:
-                payload = {
-                    "type": "token",
-                    "content": _content_to_text(content),
-                }
+                # Skip structured JSON tokens produced by the router.
+                if node_name == "router":
+                    continue
 
-                yield json.dumps(payload) + "\n"
+                content = event["data"]["chunk"].content
+
+                if content:
+                    token_count += 1
+                    payload = {
+                        "type": "token",
+                        "content": _content_to_text(content),
+                    }
+
+                    yield json.dumps(payload) + "\n"
+
+            elif kind == "on_chat_model_end":
+                # LangChain populates usage_metadata on the agent model's
+                # final response. We skip the router (max_tokens=20) to avoid
+                # double-counting and noise.
+                node_name = event.get("metadata", {}).get("langgraph_node", "")
+
+                if node_name == "router":
+                    continue
+
+                usage = event.get("data", {}).get("output", {})
+
+                # usage_metadata lives on the AIMessage returned by the model.
+                if hasattr(usage, "usage_metadata") and usage.usage_metadata:
+                    meta = usage.usage_metadata
+                    prompt_tokens = meta.get("input_tokens", 0)
+                    completion_tokens = meta.get("output_tokens", 0)
+                    total_tokens = meta.get("total_tokens", 0)
+
+                    # Nebius pricing is usage-based; plug in your model's rate.
+                    # Qwen3-30B-A3B: ~$0.20 / 1M tokens input, $0.60 / 1M output
+                    estimated_cost = (
+                        prompt_tokens * 0.00000020
+                        + completion_tokens * 0.00000060
+                    )
+
+                    with tracer.start_as_current_span("llm.usage") as llm_span:
+                        llm_span.set_attribute("llm.provider", "nebius")
+                        llm_span.set_attribute(
+                            "llm.model", "Qwen/Qwen3-30B-A3B-Instruct-2507"
+                        )
+                        llm_span.set_attribute(
+                            "llm.usage.prompt_tokens", prompt_tokens
+                        )
+                        llm_span.set_attribute(
+                            "llm.usage.completion_tokens", completion_tokens
+                        )
+                        llm_span.set_attribute(
+                            "llm.usage.total_tokens", total_tokens
+                        )
+                        llm_span.set_attribute(
+                            "llm.cost_estimated_usd", estimated_cost
+                        )
+
+        http_span.set_attribute("agent.stream_chunks_sent", token_count)
 
     done_payload = {
         "type": "done",
