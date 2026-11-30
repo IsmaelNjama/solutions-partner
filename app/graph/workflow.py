@@ -74,8 +74,6 @@ def route_after_router(state: State) -> str:
 
 async def retrieve_node(state: State) -> dict:
     """
-    Query the Milvus knowledge base.
-
     The rag.retrieval span records how many documents came back, which is
     the primary diagnostic signal when answers are incomplete or hallucinated.
     """
