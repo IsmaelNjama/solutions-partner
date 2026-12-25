@@ -68,7 +68,8 @@ async def run_agent_once(request: AgentRequest) -> AgentResponse:
         http_span.set_attribute("http.method", "POST")
         http_span.set_attribute("http.route", "/agent")
         http_span.set_attribute("agent.thread_id", thread_id)
-        http_span.set_attribute("agent.user_id", request.user_id or "anonymous")
+        http_span.set_attribute(
+            "agent.user_id", request.user_id or "anonymous")
 
         result = await workflow_app.ainvoke(
             inputs,
@@ -105,7 +106,8 @@ async def stream_agent_tokens(request: AgentRequest) -> AsyncGenerator[str]:
         http_span.set_attribute("http.method", "POST")
         http_span.set_attribute("http.route", "/agent/stream")
         http_span.set_attribute("agent.thread_id", thread_id)
-        http_span.set_attribute("agent.user_id", request.user_id or "anonymous")
+        http_span.set_attribute(
+            "agent.user_id", request.user_id or "anonymous")
 
         token_count = 0
 
@@ -153,11 +155,13 @@ async def stream_agent_tokens(request: AgentRequest) -> AsyncGenerator[str]:
                     completion_tokens = meta.get("output_tokens", 0)
                     total_tokens = meta.get("total_tokens", 0)
 
-                    # Nebius pricing is usage-based; plug in your model's rate.
-                    # Qwen3-30B-A3B: ~$0.20 / 1M tokens input, $0.60 / 1M output
+                    # Nebius Qwen3-30B-A3B-Instruct-2507 pricing
+                    INPUT_PRICE_PER_TOKEN = 0.10 / 1_000_000
+                    OUTPUT_PRICE_PER_TOKEN = 0.30 / 1_000_000
+
                     estimated_cost = (
-                        prompt_tokens * 0.00000020
-                        + completion_tokens * 0.00000060
+                        prompt_tokens * INPUT_PRICE_PER_TOKEN
+                        + completion_tokens * OUTPUT_PRICE_PER_TOKEN
                     )
 
                     with tracer.start_as_current_span("llm.usage") as llm_span:

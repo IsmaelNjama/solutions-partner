@@ -38,7 +38,7 @@ def make_router_node(chain):
         # Span mirrors the reference snippet's retrieval phase: it isolates
         # classification so routing errors are visible independently of LLM issues.
         with tracer.start_as_current_span("router") as router_span:
-            router_span.set_attribute("router.model", "google/gemma-3-27b-it")
+            router_span.set_attribute("router.model", "zai-org/GLM-5.3-Flash")
             router_span.set_attribute("router.input_length", len(user_input))
 
             result: Route = chain.invoke(

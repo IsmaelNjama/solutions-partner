@@ -10,8 +10,6 @@ from app.telemetry.tracer import setup_telemetry
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Initialise the OpenTelemetry provider before the first request is served.
-    # Doing it here (rather than at module level) keeps startup order explicit
-    # and plays well with FastAPI's dependency injection.
     setup_telemetry()
     yield
     # No teardown required — BatchSpanProcessor flushes on its own schedule.
