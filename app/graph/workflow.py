@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from langchain_core.messages import ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
@@ -29,7 +30,7 @@ class State(TypedDict):
 def make_router_node(chain):
     """Return a LangGraph node that classifies the user query."""
 
-    def router_node(state: State) -> dict:
+    def router_node(state: State, config: RunnableConfig) -> dict:
         messages = state.get("messages", [])
         user_input = state.get("input") or (
             messages[-1].content if messages else "")
@@ -41,11 +42,15 @@ def make_router_node(chain):
             router_span.set_attribute("router.model", "zai-org/GLM-5.3-Flash")
             router_span.set_attribute("router.input_length", len(user_input))
 
+            # `config` carries the request's cost-tracking callbacks; passing
+            # it through makes the router LLM call land in the same tracker
+            # as the agent call for this execution.
             result: Route = chain.invoke(
                 {
                     "input": user_input,
                     "history": history,
-                }
+                },
+                config=config,
             )
 
             router_span.set_attribute("router.query_type", result.query_type)

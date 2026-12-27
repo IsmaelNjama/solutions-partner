@@ -4,24 +4,9 @@ from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
 from app.api.schemas import AgentRequest, AgentResponse
-from app.api.services import run_agent_once, stream_agent_tokens
+from app.api.services import stream_agent_tokens
 
 router = APIRouter(prefix="/agent", tags=["agent"])
-
-
-@router.post("", response_model=AgentResponse)
-async def agent_endpoint(request: AgentRequest):
-    """
-    Non-streaming agent endpoint.
-
-    Example request:
-
-    {
-        "query": "Write a poem about a fairy tale.",
-        "user_id": "user-123"
-    }
-    """
-    return await run_agent_once(request)
 
 
 @router.post("/stream")

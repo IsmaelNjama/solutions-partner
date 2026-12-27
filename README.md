@@ -137,3 +137,15 @@ solutions-partner/
 ├── uv.lock                    # Locked dependency versions
 └── README.md
 ```
+
+## Cost Tracking per Graph Execution
+
+Cost is tracked cumulatively per LangGraph execution, not per individual LLM call. A `CostTracker` with a callback handler is attached to the graph `config` for each request, so every model call inside that run — router classification plus the main agent answer — accumulates into one summary.
+
+- `app/telemetry/cost.py` holds the per-model price table (`MODEL_PRICES_PER_TOKEN`), the `CostTracker`, and the LangChain callback handler that captures `usage_metadata` from every `on_chat_model_end` event.
+- Both `/agent` and `/agent/stream` write the cumulative totals onto the top-level `http.request` span: token counts (`agent.usage.*`), estimated cost (`agent.cost.total_usd`), a per-model breakdown (`agent.cost.model.*`), and `agent.cost.pricing_complete`.
+- `/agent` returns the summary in the response body under `usage`; `/agent/stream` includes it in the final `{"type": "done", ...}` payload.
+
+Models without a confirmed price are still token-counted, contribute 0 USD, and set `agent.cost.pricing_complete=false` and `agent.cost.unpriced_models` so totals are never silently understated. Price entries only need the directions a model actually uses; a missing `output` key (embeddings) prices output tokens at zero.
+
+Usage capture is deliberately redundant: config callbacks (used by `/agent`), the router node's forwarded `config`, and `on_chat_model_end` events in the streaming loop all feed the same tracker, and duplicate observations of one call are dropped by LangChain run id, so cost is never double-counted. Embedding calls issued inside the Milvus vector store bypass LangChain callbacks, so their tokens are counted only if Nebius reports usage back through a callback path.
